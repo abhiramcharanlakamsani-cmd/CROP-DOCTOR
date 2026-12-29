@@ -1,0 +1,69 @@
+@import "tailwindcss";
+
+:root {
+  --font-sans: "Noto Sans Telugu", "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --cd-forest: #14532d;
+  --cd-leaf: #1d6f42;
+  --cd-bg: #f7f8f6;
+  --cd-surface: #ffffff;
+  --cd-text: #1b2420;
+  --cd-muted: #55645c;
+  --cd-soft: #eef3ef;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+  overflow-x: hidden;
+}
+
+body {
+  font-family: var(--font-sans);
+  background: var(--cd-bg);
+  color: var(--cd-text);
+  -webkit-font-smoothing: antialiased;
+  line-height: 1.55;
+}
+
+/* Soft SaaS card elevation — avoids heavy borders and visual noise */
+.cd-card {
+  background: var(--cd-surface);
+  border-radius: 1rem;
+  box-shadow: 0 1px 2px rgba(20, 40, 29, 0.04), 0 4px 16px rgba(20, 40, 29, 0.03);
+}
+
+/* Subtle listening pulse — only active when microphone is actually recording */
+@keyframes listening-ring {
+  0% {
+    transform: scale(1);
+    opacity: 0.45;
+  }
+  100% {
+    transform: scale(1.42);
+    opacity: 0;
+  }
+}
+
+.mic-active-ring::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  border: 2px solid #dc2626;
+  animation: listening-ring 1.5s ease-out infinite;
+  pointer-events: none;
+}
+
+.pb-safe {
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+}
+
+/* Refined focus ring */
+:focus-visible {
+  outline: 2px solid #1d6f42;
+  outline-offset: 2px;
+}
