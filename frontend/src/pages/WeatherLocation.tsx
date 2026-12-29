@@ -48,8 +48,8 @@ export const WeatherLocation: React.FC<Props> = ({
           <p className="text-sm text-[#55645c] mt-0.5">
             {hasLiveWeather
               ? (lang === 'te'
-                  ? `${weather.district_te} • లైవ్ వాతావరణం (Open-Meteo)`
-                  : `${weather.district_en} • Live Open-Meteo data`)
+                  ? `${weather.district_te} • లైవ్ వాతావరణం (${weather.source === 'met-norway-live' ? 'MET Norway' : 'Open-Meteo'})`
+                  : `${weather.district_en} • Live (${weather.source === 'met-norway-live' ? 'MET Norway' : 'Open-Meteo'})`)
               : (lang === 'te'
                   ? 'మీ ప్రాంతాన్ని ఎంచుకుని నిజమైన వాతావరణ వివరాలు పొందండి.'
                   : 'Allow location access or select a district to fetch live weather.')}

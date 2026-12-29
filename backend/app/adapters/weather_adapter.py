@@ -1,9 +1,11 @@
-"""Live Open-Meteo weather adapter.
+"""Live weather adapter: Open-Meteo primary + MET Norway secondary live fallback.
 
 IMPORTANT: Zero hardcoded, sample, demo, or fallback numerical weather values.
-Every displayed metric must come directly from a successful live Open-Meteo API response.
+Every displayed metric must come directly from a successful live meteorological API response
+for the farmer's exact coordinates.
 """
 
+from collections import defaultdict
 from typing import Any, Dict, List, Optional
 import httpx
 
@@ -30,9 +32,37 @@ WMO_WEATHER_MAP = {
     96: ("ఉరుములు & వడగండ్ల వాన", "Thunderstorm with hail"),
 }
 
+MET_SYMBOL_MAP = {
+    "clearsky": ("నిర్మలమైన ఆకాశం", "Clear sky"),
+    "fair": ("ఎక్కువగా నిర్మలంగా ఉంది", "Mostly clear"),
+    "partlycloudy": ("కొంత మేఘావృతం", "Partly cloudy"),
+    "cloudy": ("మేఘావృతం", "Cloudy"),
+    "fog": ("మంచు / పొగమంచు", "Foggy"),
+    "lightrain": ("తేలికపాటి వర్షం", "Light rain"),
+    "rain": ("వర్షం", "Rain"),
+    "heavyrain": ("భారీ వర్షం", "Heavy rain"),
+    "lightrainshowers": ("తేలికపాటి జల్లులు", "Light showers"),
+    "rainshowers": ("వర్షపు జల్లులు", "Rain showers"),
+    "heavyrainshowers": ("భారీ జల్లులు", "Heavy showers"),
+    "thunder": ("ఉరుములతో కూడిన వర్షం", "Thunderstorm"),
+}
+
 
 class WeatherUnavailableError(RuntimeError):
-    """Raised when live weather cannot be retrieved from Open-Meteo."""
+    """Raised when live weather cannot be retrieved from any live provider."""
+
+
+def _map_met_symbol(symbol_code: str) -> tuple[str, str]:
+    base = (symbol_code or "").split("_")[0].lower()
+    if base in MET_SYMBOL_MAP:
+        return MET_SYMBOL_MAP[base]
+    if "thunder" in base:
+        return MET_SYMBOL_MAP["thunder"]
+    if "rain" in base or "drizzle" in base:
+        return MET_SYMBOL_MAP["rain"]
+    if "cloud" in base:
+        return MET_SYMBOL_MAP["cloudy"]
+    return ("వాతావరణ వివరాలు", "Current conditions")
 
 
 def compute_risk_alerts(
@@ -119,17 +149,9 @@ def _num_or_none(value: Any, decimals: Optional[int] = None) -> Optional[float]:
 
 
 class OpenMeteoWeatherAdapter(WeatherAdapter):
-    async def get_weather_and_risks(
-        self,
-        lat: float,
-        lon: float,
-        district_name_te: str,
-        district_name_en: str,
-        crop: str = "",
+    async def _fetch_open_meteo(
+        self, lat: float, lon: float, district_name_te: str, district_name_en: str, crop: str
     ) -> Dict[str, Any]:
-        if not OPEN_METEO_ENABLED:
-            raise WeatherUnavailableError("Live weather service is disabled.")
-
         url = "https://api.open-meteo.com/v1/forecast"
         params = {
             "latitude": lat,
@@ -139,13 +161,10 @@ class OpenMeteoWeatherAdapter(WeatherAdapter):
             "timezone": "Asia/Kolkata",
             "forecast_days": 5,
         }
-        try:
-            async with httpx.AsyncClient(timeout=10.0) as client:
-                resp = await client.get(url, params=params)
-                resp.raise_for_status()
-                data = resp.json()
-        except Exception as exc:
-            raise WeatherUnavailableError(f"Open-Meteo request failed: {type(exc).__name__}") from exc
+        async with httpx.AsyncClient(timeout=12.0, headers={"User-Agent": "CropDoctorApp/1.0"}) as client:
+            resp = await client.get(url, params=params)
+            resp.raise_for_status()
+            data = resp.json()
 
         cur = data.get("current")
         daily = data.get("daily") or {}
@@ -153,10 +172,11 @@ class OpenMeteoWeatherAdapter(WeatherAdapter):
             raise WeatherUnavailableError("Open-Meteo returned empty current weather data.")
 
         w_code_raw = cur.get("weather_code")
-        if w_code_raw is not None:
-            cond_te, cond_en = WMO_WEATHER_MAP.get(int(w_code_raw), ("వాతావరణ వివరాలు", "Current conditions"))
-        else:
-            cond_te, cond_en = ("వాతావరణ వివరాలు", "Current conditions")
+        cond_te, cond_en = (
+            WMO_WEATHER_MAP.get(int(w_code_raw), ("వాతావరణ వివరాలు", "Current conditions"))
+            if w_code_raw is not None
+            else ("వాతావరణ వివరాలు", "Current conditions")
+        )
 
         temp = _num_or_none(cur.get("temperature_2m"), 1)
         humidity = _num_or_none(cur.get("relative_humidity_2m"), 0)
@@ -165,7 +185,6 @@ class OpenMeteoWeatherAdapter(WeatherAdapter):
         rain_probs = daily.get("precipitation_probability_max") or []
         today_rain_prob = _num_or_none(rain_probs[0], 0) if rain_probs else None
 
-        # Only build forecast days that actually have valid dates and temperature data
         forecast: List[Dict[str, Any]] = []
         times = daily.get("time") or []
         t_max_list = daily.get("temperature_2m_max") or []
@@ -218,3 +237,113 @@ class OpenMeteoWeatherAdapter(WeatherAdapter):
             "advisory_te": alerts[0]["body_te"] if alerts else "",
             "advisory_en": alerts[0]["body_en"] if alerts else "",
         }
+
+    async def _fetch_met_norway(
+        self, lat: float, lon: float, district_name_te: str, district_name_en: str, crop: str
+    ) -> Dict[str, Any]:
+        """Secondary live weather source (Norwegian Meteorological Institute) — works reliably on cloud IPs."""
+        url = f"https://api.met.no/weatherapi/locationforecast/2.0/compact?lat={lat:.4f}&lon={lon:.4f}"
+        headers = {"User-Agent": "CropDoctorAP/1.0 (+https://github.com/abhiramcharanlakamsani-cmd/CROP-DOCTOR)"}
+        async with httpx.AsyncClient(timeout=12.0, headers=headers) as client:
+            resp = await client.get(url)
+            resp.raise_for_status()
+            data = resp.json()
+
+        series = (data.get("properties") or {}).get("timeseries") or []
+        if not series:
+            raise WeatherUnavailableError("MET Norway returned empty forecast.")
+
+        first = series[0]
+        details = (first.get("data") or {}).get("instant", {}).get("details") or {}
+        next1h = (first.get("data") or {}).get("next_1_hours") or (first.get("data") or {}).get("next_6_hours") or {}
+        sym = ((next1h.get("summary") or {}).get("symbol_code")) or ""
+        cond_te, cond_en = _map_met_symbol(sym)
+
+        temp = _num_or_none(details.get("air_temperature"), 1)
+        humidity = _num_or_none(details.get("relative_humidity"), 0)
+        wind_ms = _num_or_none(details.get("wind_speed"))
+        wind_kmh = round(wind_ms * 3.6, 1) if wind_ms is not None else None
+        rain_mm = _num_or_none((next1h.get("details") or {}).get("precipitation_amount"), 1)
+
+        # Aggregate daily min/max temps & precipitation from hourly timeseries (up to 5 days)
+        by_day: Dict[str, Dict[str, Any]] = defaultdict(lambda: {"temps": [], "rain": 0.0, "sym": ""})
+        for entry in series:
+            t_str = entry.get("time", "")
+            if len(t_str) < 10:
+                continue
+            day = t_str[:10]
+            det = (entry.get("data") or {}).get("instant", {}).get("details") or {}
+            tv = _num_or_none(det.get("air_temperature"))
+            if tv is not None:
+                by_day[day]["temps"].append(tv)
+            nxt = (entry.get("data") or {}).get("next_6_hours") or (entry.get("data") or {}).get("next_1_hours") or {}
+            ra = _num_or_none((nxt.get("details") or {}).get("precipitation_amount"))
+            if ra is not None:
+                by_day[day]["rain"] += ra
+            if not by_day[day]["sym"] and (nxt.get("summary") or {}).get("symbol_code"):
+                by_day[day]["sym"] = nxt["summary"]["symbol_code"]
+
+        forecast: List[Dict[str, Any]] = []
+        for day in sorted(by_day.keys())[:5]:
+            info = by_day[day]
+            if not info["temps"]:
+                continue
+            dte, den = _map_met_symbol(info["sym"])
+            forecast.append(
+                {
+                    "date": day,
+                    "temp_max": round(max(info["temps"]), 1),
+                    "temp_min": round(min(info["temps"]), 1),
+                    "rain_prob": None,
+                    "rain_mm": round(info["rain"], 1),
+                    "condition_te": dte,
+                    "condition_en": den,
+                }
+            )
+
+        alerts = compute_risk_alerts(temp, humidity, None, rain_mm, wind_kmh, crop)
+        return {
+            "source": "met-norway-live",
+            "is_live": True,
+            "fetched_at": first.get("time"),
+            "latitude": lat,
+            "longitude": lon,
+            "district_te": district_name_te,
+            "district_en": district_name_en,
+            "current": {
+                "temp_c": temp,
+                "humidity": humidity,
+                "wind_kmh": wind_kmh,
+                "rain_mm": rain_mm,
+                "rain_prob": None,
+                "condition_te": cond_te,
+                "condition_en": cond_en,
+            },
+            "forecast": forecast,
+            "risk_alerts": alerts,
+            "advisory_te": alerts[0]["body_te"] if alerts else "",
+            "advisory_en": alerts[0]["body_en"] if alerts else "",
+        }
+
+    async def get_weather_and_risks(
+        self,
+        lat: float,
+        lon: float,
+        district_name_te: str,
+        district_name_en: str,
+        crop: str = "",
+    ) -> Dict[str, Any]:
+        if not OPEN_METEO_ENABLED:
+            raise WeatherUnavailableError("Live weather service is disabled.")
+
+        # 1. Try Open-Meteo first
+        try:
+            return await self._fetch_open_meteo(lat, lon, district_name_te, district_name_en, crop)
+        except Exception:
+            pass
+
+        # 2. Fallback to live MET Norway API (no key required; reliable on cloud IPs like Render)
+        try:
+            return await self._fetch_met_norway(lat, lon, district_name_te, district_name_en, crop)
+        except Exception as exc:
+            raise WeatherUnavailableError(f"All live weather providers failed: {type(exc).__name__}") from exc
